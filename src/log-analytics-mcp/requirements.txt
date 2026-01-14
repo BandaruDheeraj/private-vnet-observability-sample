@@ -1,0 +1,17 @@
+# Log Analytics MCP Server Dependencies
+# For Azure SRE Agent Private VNet Observability Sample
+
+# MCP SDK with FastMCP
+mcp[cli]>=1.0.0,<2.0.0
+
+# Azure SDK for Log Analytics queries
+azure-identity>=1.15.0,<2.0.0
+azure-monitor-query>=1.2.0,<2.0.0
+azure-core>=1.29.0,<2.0.0
+
+# Web server
+uvicorn[standard]>=0.27.0,<1.0.0
+starlette>=0.36.0,<1.0.0
+
+# Environment management
+python-dotenv>=1.0.0,<2.0.0

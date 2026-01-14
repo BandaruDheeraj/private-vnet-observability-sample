@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+# Azure Developer CLI (azd) configuration
+#
+# This sample deploys a complete private network observability environment:
+# - VNet with private subnets
+# - VMs with no public IPs (web, app, db)
+# - Log Analytics workspace with Private Link (queries blocked publicly)
+# - Log Analytics MCP server running inside the VNet (can query)
+# - Azure Monitor Agent collecting logs from all VMs
+#
+# Deploy with: azd up
+
+name: private-vnet-observability
+metadata:
+  template: azure-sre-agent-private-vnet@1.0.0
+
+# Infrastructure configuration
+infra:
+  provider: bicep
+  path: ./infra
+
+# Service definitions
+services:
+  # Log Analytics MCP Server - runs inside VNet, queries Private Link-protected Log Analytics
+  log-analytics-mcp:
+    project: ./src/log-analytics-mcp
+    language: python
+    host: containerapp
+    docker:
+      path: ./src/log-analytics-mcp/Dockerfile
+      
+# Pipeline configuration for CI/CD
+pipeline:
+  provider: github
+
+# Hooks for custom deployment steps
+hooks:
+  # Post-provision: wait for VMs to be ready, inject test data
+  postprovision:
+    posix:
+      shell: sh
+      run: ./scripts/post-provision.sh
+    windows:
+      shell: pwsh
+      run: ./scripts/post-provision.ps1
+
+  # Post-deploy: show MCP endpoint and next steps
+  postdeploy:
+    posix:
+      shell: sh
+      run: ./scripts/post-deploy.sh
+    windows:
+      shell: pwsh
+      run: ./scripts/post-deploy.ps1
