@@ -211,40 +211,92 @@ def list_tables(workspace_id: str = "") -> str:
 
 
 @mcp.tool()
-def analyze_errors(workspace_id: str = "", timespan: str = "PT1H", computer_filter: str = "") -> str:
-    """Analyze error patterns across VMs in a Log Analytics workspace.
+def analyze_errors(
+    workspace_id: str = "",
+    timespan: str = "PT1H",
+    computer_filter: str = "",
+    source_type: str = "linux_vm"
+) -> str:
+    """Analyze error patterns across resources in a Log Analytics workspace.
 
     Runs pre-built queries to:
-    - Find error-level syslog entries
-    - Identify which computers have the most errors
+    - Find error-level log entries
+    - Identify which resources have the most errors
     - Show recent error messages
+
+    Supported source types:
+    - linux_vm: Linux VM Syslog errors (err, crit, alert, emerg)
+    - windows_vm: Windows Event Log errors (Error, Critical levels)
+    - container: Container stdout/stderr errors
+    - azure_activity: Azure Activity Log failures
 
     Args:
         workspace_id: Log Analytics workspace ID (GUID). Uses environment var if empty.
         timespan: Time range in ISO 8601 duration format. Default: PT1H
-        computer_filter: Optional filter to specific computer name
+        computer_filter: Optional filter to specific computer/resource name (partial match)
+        source_type: Type of log source. Options: linux_vm, windows_vm, container, azure_activity
     """
     ws_id = get_workspace_id(workspace_id if workspace_id else None)
     if not ws_id:
         return "Error: No workspace_id provided and LOG_ANALYTICS_WORKSPACE_ID not set."
     
+    source_configs = {
+        "linux_vm": {
+            "table": "Syslog",
+            "error_filter": "SeverityLevel in ('err', 'crit', 'alert', 'emerg')",
+            "group_by": "Computer",
+            "filter_field": "Computer",
+            "project_fields": "TimeGenerated, Computer, Facility, SeverityLevel, SyslogMessage",
+            "description": "Linux VM Syslog"
+        },
+        "windows_vm": {
+            "table": "Event",
+            "error_filter": "EventLevelName in ('Error', 'Critical')",
+            "group_by": "Computer",
+            "filter_field": "Computer",
+            "project_fields": "TimeGenerated, Computer, EventLog, EventLevelName, Source, RenderedDescription",
+            "description": "Windows Event Log"
+        },
+        "container": {
+            "table": "ContainerLog",
+            "error_filter": "LogEntry contains 'error' or LogEntry contains 'Error' or LogEntry contains 'ERROR' or LogEntry contains 'exception' or LogEntry contains 'Exception'",
+            "group_by": "ContainerID",
+            "filter_field": "ContainerID",
+            "project_fields": "TimeGenerated, ContainerID, Name, LogEntry",
+            "description": "Container Logs"
+        },
+        "azure_activity": {
+            "table": "AzureActivity",
+            "error_filter": "ActivityStatusValue in ('Failed', 'Failure')",
+            "group_by": "ResourceGroup",
+            "filter_field": "Resource",
+            "project_fields": "TimeGenerated, ResourceGroup, Resource, OperationNameValue, ActivityStatusValue, ActivitySubstatusValue",
+            "description": "Azure Activity Log"
+        }
+    }
+    
+    if source_type not in source_configs:
+        return f"Error: Invalid source_type '{source_type}'. Supported: {', '.join(source_configs.keys())}"
+    
+    config = source_configs[source_type]
+    
     try:
         ts = parse_timespan(timespan)
-        filter_clause = f'| where Computer contains "{computer_filter}"' if computer_filter else ""
+        filter_clause = f'| where {config["filter_field"]} contains "{computer_filter}"' if computer_filter else ""
         
         summary_query = f"""
-        Syslog
-        | where SeverityLevel in ('err', 'crit', 'alert', 'emerg')
+        {config["table"]}
+        | where {config["error_filter"]}
         {filter_clause}
-        | summarize ErrorCount = count() by Computer
+        | summarize ErrorCount = count() by {config["group_by"]}
         | order by ErrorCount desc
         """
         
         recent_query = f"""
-        Syslog
-        | where SeverityLevel in ('err', 'crit', 'alert', 'emerg')
+        {config["table"]}
+        | where {config["error_filter"]}
         {filter_clause}
-        | project TimeGenerated, Computer, Facility, SeverityLevel, SyslogMessage
+        | project {config["project_fields"]}
         | order by TimeGenerated desc
         | take 20
         """
@@ -252,12 +304,68 @@ def analyze_errors(workspace_id: str = "", timespan: str = "PT1H", computer_filt
         summary_response = logs_client.query_workspace(workspace_id=ws_id, query=summary_query, timespan=ts)
         recent_response = logs_client.query_workspace(workspace_id=ws_id, query=recent_query, timespan=ts)
         
-        return f"## Error Analysis\n\n### Errors by Computer:\n{format_query_results(summary_response)}\n\n### Recent Errors:\n{format_query_results(recent_response)}"
+        return f"## {config['description']} Error Analysis\n\n### Errors by {config['group_by']}:\n{format_query_results(summary_response)}\n\n### Recent Errors:\n{format_query_results(recent_response)}"
     
     except HttpResponseError as e:
         return f"Azure API error: {e.message}"
     except Exception as e:
         return f"Error: {str(e)}"
+
+
+@mcp.tool()
+def analyze_linux_errors(workspace_id: str = "", timespan: str = "PT1H", computer_filter: str = "") -> str:
+    """Analyze error patterns in Linux VM Syslog entries.
+
+    Queries the Syslog table for err, crit, alert, and emerg severity levels.
+
+    Args:
+        workspace_id: Log Analytics workspace ID (GUID). Uses environment var if empty.
+        timespan: Time range in ISO 8601 duration format. Default: PT1H
+        computer_filter: Optional filter to specific computer name (partial match)
+    """
+    return analyze_errors(workspace_id, timespan, computer_filter, "linux_vm")
+
+
+@mcp.tool()
+def analyze_windows_errors(workspace_id: str = "", timespan: str = "PT1H", computer_filter: str = "") -> str:
+    """Analyze error patterns in Windows Event Logs.
+
+    Queries the Event table for Error and Critical event levels.
+
+    Args:
+        workspace_id: Log Analytics workspace ID (GUID). Uses environment var if empty.
+        timespan: Time range in ISO 8601 duration format. Default: PT1H
+        computer_filter: Optional filter to specific computer name (partial match)
+    """
+    return analyze_errors(workspace_id, timespan, computer_filter, "windows_vm")
+
+
+@mcp.tool()
+def analyze_container_errors(workspace_id: str = "", timespan: str = "PT1H", container_filter: str = "") -> str:
+    """Analyze error patterns in container logs.
+
+    Queries the ContainerLog table for entries containing error/exception keywords.
+
+    Args:
+        workspace_id: Log Analytics workspace ID (GUID). Uses environment var if empty.
+        timespan: Time range in ISO 8601 duration format. Default: PT1H
+        container_filter: Optional filter to specific container ID (partial match)
+    """
+    return analyze_errors(workspace_id, timespan, container_filter, "container")
+
+
+@mcp.tool()
+def analyze_azure_failures(workspace_id: str = "", timespan: str = "PT1H", resource_filter: str = "") -> str:
+    """Analyze failed operations in Azure Activity Log.
+
+    Queries the AzureActivity table for Failed operations.
+
+    Args:
+        workspace_id: Log Analytics workspace ID (GUID). Uses environment var if empty.
+        timespan: Time range in ISO 8601 duration format. Default: PT1H
+        resource_filter: Optional filter to specific resource name (partial match)
+    """
+    return analyze_errors(workspace_id, timespan, resource_filter, "azure_activity")
 
 
 @mcp.tool()

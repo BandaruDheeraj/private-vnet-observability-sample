@@ -16,6 +16,27 @@ When Azure Private Link blocks public queries to your Log Analytics workspace, A
 
 ---
 
+## ⚠️ Important: This Is an Example, Not a Prescription
+
+> **🧪 This is a demonstration of what's possible, not necessarily what you should do.**
+>
+> The architecture in this post shows *one way* to solve the problem of querying Private Link-protected resources from external AI agents. Your production architecture may look different based on your security requirements, existing infrastructure, and operational constraints.
+>
+> **💰 This sample deploys real Azure resources that cost money:**
+>
+> | Resource | Estimated Monthly Cost |
+> |----------|------------------------|
+> | Azure Container Apps | ~$50-100/month (depending on scale) |
+> | Azure Container Registry | ~$5/month (Basic tier) |
+> | Log Analytics Workspace | Variable (based on data ingestion) |
+> | Private Link/Private Endpoints | ~$7-10/month per endpoint |
+>
+> **Remember to run `azd down` when you're done experimenting to avoid ongoing charges.**
+>
+> The goal here is to show the *pattern* of using an MCP server as a query proxy. Adapt it to your needs.
+
+---
+
 ## 🔐 The Private Network Security Challenge
 
 Modern cloud architecture often requires strict network isolation:
@@ -59,11 +80,16 @@ The answer is the **Model Context Protocol (MCP)**. Instead of SRE Agent queryin
 │  │  │     (log-analytics-mcp-vnet.*.azurecontainerapps.io)           │    ││
 │  │  │                                                                  │    ││
 │  │  │  Tools:                                                          │    ││
-│  │  │  ├── query_logs        - Execute any KQL query                  │    ││
-│  │  │  ├── list_tables       - Discover available tables              │    ││
-│  │  │  ├── get_workspace_info - Data volume and usage stats          │    ││
-│  │  │  ├── analyze_errors    - Pre-built error pattern analysis      │    ││
-│  │  │  └── check_vm_health   - Heartbeat, CPU, memory, error count   │    ││
+│  │  │  ├── query_logs             - Execute any KQL query             │    ││
+│  │  │  ├── list_tables            - Discover available tables         │    ││
+│  │  │  ├── get_workspace_info     - Data volume and usage stats       │    ││
+│  │  │  ├── analyze_errors         - Multi-source error analysis       │    ││
+│  │  │  │   └── source_type: linux_vm, windows_vm, container, azure_activity
+│  │  │  ├── analyze_linux_errors   - Linux VM Syslog errors            │    ││
+│  │  │  ├── analyze_windows_errors - Windows Event Log errors          │    ││
+│  │  │  ├── analyze_container_errors - Container log errors            │    ││
+│  │  │  ├── analyze_azure_failures - Azure Activity Log failures       │    ││
+│  │  │  └── check_vm_health        - Heartbeat, CPU, memory, errors    │    ││
 │  │  │                                                                  │    ││
 │  │  │  Authentication: Managed Identity (Log Analytics Reader)        │    ││
 │  │  └───────────────────────────┬─────────────────────────────────────┘    ││
@@ -808,11 +834,19 @@ connected to Log Analytics workspaces via Private Link:
    - No parameters required
    - Returns workspace ID, location, retention settings
 
-4. **analyze_errors** - Quick error trend analysis
-   - Parameters: hours (integer, optional, default: 24)
-   - Returns error counts and patterns
+4. **analyze_errors** - Multi-source error analysis
+   - Parameters: 
+     - source_type (linux_vm, windows_vm, container, azure_activity)
+     - timespan (ISO 8601, default: PT1H)
+     - computer_filter (optional)
+   - Returns error counts and patterns by source type
 
-5. **check_vm_health** - Check VM heartbeat and connectivity status
+5. **analyze_linux_errors** - Linux VM Syslog errors (convenience alias)
+6. **analyze_windows_errors** - Windows Event Log errors (convenience alias)
+7. **analyze_container_errors** - Container log errors (convenience alias)
+8. **analyze_azure_failures** - Azure Activity Log failures (convenience alias)
+
+9. **check_vm_health** - Check VM heartbeat and connectivity status
    - No parameters required
    - Returns VM health status from Heartbeat table
 
@@ -823,7 +857,11 @@ connected to Log Analytics workspaces via Private Link:
    - For VMs: use **check_vm_health** or query Heartbeat table
    - For Container Apps: query ContainerAppSystemLogs_CL
 4. Search for errors using **query_logs** with KQL
-5. Use **analyze_errors** for quick error pattern detection
+5. Use **analyze_errors** with appropriate source_type:
+   - Linux VMs: `analyze_linux_errors`
+   - Windows VMs: `analyze_windows_errors`
+   - Containers: `analyze_container_errors`
+   - Azure failures: `analyze_azure_failures`
 6. Correlate errors with recent deployments or changes
 7. Provide actionable remediation steps
 
@@ -926,11 +964,19 @@ system_prompt: |
      - No parameters required
      - Returns workspace ID, location, retention settings
   
-  4. **analyze_errors** - Quick error trend analysis
-     - Parameters: hours (integer, optional, default: 24)
-     - Returns error counts and patterns
-  
-  5. **check_vm_health** - Check VM heartbeat and connectivity status
+  4. **analyze_errors** - Multi-source error analysis
+     - Parameters: 
+       - source_type (linux_vm, windows_vm, container, azure_activity)
+       - timespan (ISO 8601, default: PT1H)
+       - computer_filter (optional)
+     - Returns error counts and patterns by source type
+
+  5. **analyze_linux_errors** - Linux VM Syslog errors (convenience alias)
+  6. **analyze_windows_errors** - Windows Event Log errors (convenience alias)
+  7. **analyze_container_errors** - Container log errors (convenience alias)
+  8. **analyze_azure_failures** - Azure Activity Log failures (convenience alias)
+
+  9. **check_vm_health** - Check VM heartbeat and connectivity status
      - No parameters required
      - Returns VM health status from Heartbeat table
   
@@ -941,7 +987,11 @@ system_prompt: |
      - For VMs: use **check_vm_health** or query Heartbeat table
      - For Container Apps: query ContainerAppSystemLogs_CL
   4. Search for errors using **query_logs** with KQL
-  5. Use **analyze_errors** for quick error pattern detection
+  5. Use **analyze_errors** with appropriate source_type:
+     - Linux VMs: `analyze_linux_errors`
+     - Windows VMs: `analyze_windows_errors`
+     - Containers: `analyze_container_errors`
+     - Azure failures: `analyze_azure_failures`
   6. Correlate errors with recent deployments or changes
   7. Provide actionable remediation steps
   
@@ -1059,7 +1109,11 @@ The Log Analytics MCP Server is open-source and uses:
 | 🔍 `query_logs` | Execute any KQL query against the workspace |
 | 📋 `list_tables` | Discover available tables and their schemas |
 | 📊 `get_workspace_info` | Get workspace metadata and data volume stats |
-| ⚠️ `analyze_errors` | Pre-built error pattern analysis |
+| ⚠️ `analyze_errors` | Multi-source error analysis (source_type param) |
+| 🐧 `analyze_linux_errors` | Linux VM Syslog errors |
+| 🪟 `analyze_windows_errors` | Windows Event Log errors |
+| 📦 `analyze_container_errors` | Container log errors |
+| ☁️ `analyze_azure_failures` | Azure Activity Log failures |
 | 💓 `check_vm_health` | Heartbeat, CPU, memory, error count summary |
 
 ---

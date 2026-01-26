@@ -2,20 +2,6 @@
 
 Demonstrate how Azure SRE Agent can investigate and debug resources in a private VNet when Log Analytics queries are **blocked by Private Link**—using a VNet-integrated MCP server as a query proxy.
 
-## 🚀 Quick Start: Deploy with One Command
-
-```bash
-azd up
-```
-
-That's it! This single command will:
-- Create a complete private VNet environment
-- Deploy 3 VMs with no public IPs (web, app, db)
-- Configure Azure Monitor Private Link Scope (queries blocked publicly)
-- Deploy the Log Analytics MCP server inside the VNet
-- Set up Azure Monitor Agent on all VMs
-- Output the MCP endpoint and API key for SRE Agent configuration
-
 ## Scenario Overview
 
 **Problem**: You've configured Azure Monitor Private Link Scope (AMPLS) with `queryAccessMode: PrivateOnly` and disabled public query access on your Log Analytics workspace. Now **all external queries are blocked**—including those from Azure SRE Agent.
@@ -37,7 +23,9 @@ That's it! This single command will:
 │  │  │   log-analytics-mcp-vnet.*.azurecontainerapps.io              │     ││
 │  │  │                                                                 │     ││
 │  │  │  Tools: query_logs, list_tables, get_workspace_info,          │     ││
-│  │  │         analyze_errors, check_vm_health                        │     ││
+│  │  │         analyze_errors (multi-source), check_vm_health        │     ││
+│  │  │         + analyze_linux_errors, analyze_windows_errors,       │     ││
+│  │  │           analyze_container_errors, analyze_azure_failures    │     ││
 │  │  │                                                                 │     ││
 │  │  │  Auth: Managed Identity (Log Analytics Reader)                 │     ││
 │  │  └──────────────────────────┬─────────────────────────────────────┘     ││
@@ -79,271 +67,177 @@ That's it! This single command will:
 
 ## Prerequisites
 
-- [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd)
 - Azure subscription with Contributor access
-- [Azure CLI](https://docs.microsoft.com/cli/azure/install-azure-cli)
-- [Docker](https://docs.docker.com/get-docker/) (for building MCP server image)
-
-## What Gets Deployed
-
-| Resource | Purpose |
-|----------|---------|
-| Resource Group | Container for all resources |
-| Virtual Network | Private network with 3 subnets |
-| 3 VMs (web, app, db) | Workload VMs with no public IPs |
-| Log Analytics Workspace | Central log storage (query access disabled publicly) |
-| Azure Monitor Private Link Scope | Enforces private-only queries |
-| Private Endpoint | Enables private access to Log Analytics |
-| Private DNS Zones | Resolves Azure Monitor endpoints privately |
-| Container Apps Environment | VNet-integrated hosting for MCP server |
-| Log Analytics MCP Server | Queries Log Analytics from inside VNet |
-| Data Collection Rule | Configures log collection from VMs |
-| Azure Monitor Agent | Collects logs/metrics from VMs |
-
-## Deployment
-
-### Option 1: One-Command Deployment (Recommended)
-
-```bash
-# Clone the repository
-git clone https://github.com/Azure/sre-agent-samples
-cd sre-agent-samples/private-vnet-observability
-
-# Deploy everything with one command
-azd up
-```
-
-You'll be prompted for:
-- **Environment name**: A unique name for this deployment (e.g., `my-private-vnet-demo`)
-- **Azure location**: The Azure region to deploy to (e.g., `eastus`)
-
-After deployment (~15-20 minutes), you'll see:
-```
-╔═══════════════════════════════════════════════════════════════════════════╗
-║  🎉 Deployment Complete!                                                  ║
-╠═══════════════════════════════════════════════════════════════════════════╣
-║                                                                           ║
-║  MCP Server URL: https://ca-mcp-xxxxx.azurecontainerapps.io              ║
-║  MCP Endpoint:   https://ca-mcp-xxxxx.azurecontainerapps.io/mcp/         ║
-║  API Key:        mcp-xxxxxxxxxxxxxxxx                                    ║
-║                                                                           ║
-║  Configure Azure SRE Agent with these values!                            ║
-║                                                                           ║
-╚═══════════════════════════════════════════════════════════════════════════╝
-```
-
-### Option 2: Step-by-Step Deployment
-
-If you prefer more control:
-
-```bash
-# Initialize the environment
-azd init
-
-# Provision Azure resources (VNet, VMs, Private Link, etc.)
-azd provision
-
-# Build and deploy the MCP server
-azd deploy
-```
+- Azure CLI installed
+- Docker (for building MCP server image)
 
 ## Proving It Works
 
 ### Test 1: Query from Outside VNet (BLOCKED)
 
 ```bash
-# Get the workspace ID
-WORKSPACE_ID=$(azd env get-value LOG_ANALYTICS_WORKSPACE_ID)
-
-# Try to query from your local machine (outside VNet)
-az monitor log-analytics query \
-  --workspace "$WORKSPACE_ID" \
-  --analytics-query "Heartbeat | take 5"
+curl -X POST "https://log-analytics-mcp.happydune-ad37d82a.eastus2.azurecontainerapps.io/mcp/" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "X-API-Key: your-api-key" \
+  -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"list_tables"},"id":1}'
 ```
 
 **Result: BLOCKED** ❌
 ```
 InsufficientAccessError: The query was blocked due to private link configuration.
-Access is denied because this request was not made through a private endpoint.
 ```
 
-### Test 2: Query via MCP Server (SUCCESS)
+### Test 2: Query from Inside VNet (SUCCESS)
 
 ```bash
-# Get the MCP endpoint and API key
-MCP_ENDPOINT=$(azd env get-value MCP_SERVER_ENDPOINT)
-MCP_API_KEY=$(azd env get-value MCP_API_KEY)
-
-# Query through the MCP server (which is inside the VNet)
-curl -X POST "$MCP_ENDPOINT" \
+curl -X POST "https://log-analytics-mcp-vnet.redbay-525c1802.eastus.azurecontainerapps.io/mcp/" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -H "X-API-Key: $MCP_API_KEY" \
-  -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"check_vm_health"},"id":1}'
+  -H "X-API-Key: your-api-key" \
+  -d '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"list_tables"},"id":1}'
 ```
 
 **Result: SUCCESS** ✅
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"VM Health Status: 3 VMs reporting healthy..."}]}}
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Found 15 tables..."}]}}
 ```
 
-## Configure SRE Agent
+## Quick Start
 
-After deployment, configure the MCP connection in SRE Agent Portal:
+### 1. Deploy the VNet-Integrated Environment
 
-### 1. Add MCP Connection
+```powershell
+# Create resource group
+az group create --name vnet-test-rg --location eastus
 
-Go to **Settings → MCP Connections** and add:
+# Create VNet
+az network vnet create --resource-group vnet-test-rg --name vnet-test-vnet \
+  --address-prefix 10.0.0.0/16 --subnet-name infrastructure --subnet-prefix 10.0.0.0/23
 
-| Field | Value |
-|-------|-------|
-| **Name** | `LogAnalyticsMCP` |
-| **URL** | `https://ca-mcp-xxxxx.azurecontainerapps.io/mcp/` |
-| **Transport** | HTTP (Streamable) |
-| **Auth Header** | `X-API-Key` |
-| **Header Value** | Your API key from deployment output |
+# Create VNet-integrated Container Apps environment
+az containerapp env create --name vnet-test-env --resource-group vnet-test-rg \
+  --location eastus --infrastructure-subnet-resource-id /subscriptions/.../infrastructure
 
-### 2. Create Subagent
-
-Create a subagent with this system prompt:
-
-```
-You are a specialized Site Reliability Engineer focused on debugging issues 
-with resources deployed in private Azure Virtual Networks.
-
-You have access to Log Analytics MCP tools:
-- query_logs: Execute KQL queries
-- list_tables: Discover available log tables
-- analyze_errors: Find error patterns across VMs
-- check_vm_health: Check VM heartbeat and status
-
-Use these tools to investigate issues in the private network.
+# Create Log Analytics workspace
+az monitor log-analytics workspace create --resource-group vnet-test-rg \
+  --workspace-name workspace-vnettest --location eastus
 ```
 
-### 3. Test the Integration
+### 2. Configure Private Link (Block Public Queries)
 
-Ask SRE Agent:
+```powershell
+# Create AMPLS and link workspace
+az monitor private-link-scope create --name vnet-test-ampls --resource-group vnet-test-rg
 
-> "Check the health of VMs in my private network"
+# Set to Private Only
+az monitor private-link-scope update --name vnet-test-ampls --resource-group vnet-test-rg \
+  --query-access PrivateOnly
 
-> "Show me any errors from the last hour"
-
-> "What tables are available in my Log Analytics workspace?"
-
-## Injecting Test Failures
-
-To simulate issues for SRE Agent to investigate, SSH into the VMs (via Azure Bastion or serial console):
-
-```bash
-# On web-vm - Generate authentication errors
-logger -t webapp "ERROR: Authentication failed for user 'admin'"
-logger -t webapp "ERROR: Login attempt rejected - invalid credentials"
-
-# On app-vm - Create disk space warnings  
-logger -t appservice "WARNING: Disk usage at 95%"
-logger -t appservice "CRITICAL: Unable to write to /var/log"
-
-# On db-vm - Simulate connection timeouts
-logger -t database "ERROR: Connection timeout after 30s"
-logger -t database "ERROR: Failed to connect to primary replica"
+# Disable public query access
+az monitor log-analytics workspace update --resource-group vnet-test-rg \
+  --workspace-name workspace-vnettest --set properties.publicNetworkAccessForQuery=Disabled
 ```
 
-Then ask SRE Agent:
+### 3. Deploy the MCP Server
 
-> "I'm getting alerts about errors on my VMs. Can you investigate?"
+```powershell
+# Create ACR (VNet environments can't pull from public registries)
+az acr create --resource-group vnet-test-rg --name yourregistryname --sku Basic
 
-## Cleanup
+# Build and push image
+az acr build --registry yourregistryname --image log-analytics-mcp:latest .
 
-Remove all deployed resources:
+# Deploy with Managed Identity
+az containerapp create --name log-analytics-mcp-vnet --resource-group vnet-test-rg \
+  --environment vnet-test-env --image yourregistryname.azurecr.io/log-analytics-mcp:latest \
+  --target-port 8000 --ingress external --system-assigned
 
-```bash
-azd down
+# Grant Log Analytics Reader role
+az role assignment create --assignee-object-id $(az containerapp show ...) \
+  --role "Log Analytics Reader" --scope /subscriptions/.../workspaces/workspace-vnettest
+```
+
+### 4. Configure SRE Agent
+
+```yaml
+name: PrivateVNetObservabilityAgent
+mcp_tools:
+  - LogAnalyticsMCP
+
+tool_definitions:
+  LogAnalyticsMCP:
+    type: mcp
+    transport: streamable_http
+    url: https://log-analytics-mcp-vnet.*.azurecontainerapps.io/mcp/
+    headers:
+      X-API-Key: "${MCP_API_KEY}"
+```
+
+### 5. Debug with SRE Agent
+
+> "Show me the tables available in my private Log Analytics workspace"
+
+> "Query the last 10 errors from the application logs"
+
+### 6. Cleanup
+
+```powershell
+az group delete --name vnet-test-rg --yes --no-wait
 ```
 
 ## What You'll Learn
 
-- Deploying complete Azure infrastructure with `azd up`
+- Deploying MCP servers in VNet-integrated Container Apps
 - Configuring Private Link to block public queries
 - Using Managed Identity for secure Azure authentication
 - Streamable HTTP transport for remote MCP access
-- MCP server as query proxy for private networks
 
 ## Files in This Sample
 
-```
-private-vnet-observability/
-├── azure.yaml                    # azd manifest
-├── README.md                     # This file
-├── blog-post.md                  # Full tutorial article
-├── infra/
-│   ├── main.bicep               # Main infrastructure template
-│   ├── abbreviations.json       # Resource naming abbreviations
-│   └── modules/
-│       ├── log-analytics.bicep  # Log Analytics + DCR
-│       ├── vnet.bicep           # Virtual network + subnets
-│       ├── private-link.bicep   # AMPLS + Private Endpoint + DNS
-│       ├── virtual-machines.bicep # VMs + AMA extension
-│       ├── container-apps-env.bicep # VNet-integrated CAE
-│       └── mcp-server.bicep     # MCP server Container App
-├── src/
-│   └── log-analytics-mcp/
-│       ├── server.py            # MCP server implementation
-│       ├── Dockerfile           # Container image
-│       └── requirements.txt     # Python dependencies
-└── scripts/
-    ├── post-provision.ps1       # Wait for VMs to be ready
-    ├── post-provision.sh
-    ├── post-deploy.ps1          # Show configuration instructions
-    └── post-deploy.sh
-```
+| File | Description |
+|------|-------------|
+| `deploy-sample.ps1` | Full environment deployment |
+| `inject-failure.ps1` | Simulate application issues |
+| `fix-issue.ps1` | Apply the remediation |
+| `cleanup.ps1` | Delete all resources |
+| `blog-post.md` | Full tutorial article |
 
 ## Estimated Cost
 
 | Resource | Hourly Cost | Notes |
 |----------|-------------|-------|
-| 3 VMs (Standard_B2s) | ~$0.12 | Per VM |
 | Container Apps (MCP Server) | ~$0.05 | Consumption plan |
 | Log Analytics ingestion | ~$0.10 | Based on log volume |
 | Container Registry (Basic) | ~$0.01 | Per hour |
-| **Total** | ~$0.50/hour | For demo duration |
+| **Total** | ~$0.16/hour | For demo duration |
 
-> 💡 **Tip**: Run `azd down` immediately after the demo to minimize costs.
+> 💡 **Tip**: Run cleanup immediately after the demo to minimize costs.
 
 ## Security Benefits
 
 This architecture provides:
 
-| Benefit | How It Works |
-|---------|--------------|
-| **Query blocking enforced** | `publicNetworkAccessForQuery: Disabled` blocks external queries |
-| **MCP as trusted proxy** | Only the VNet MCP server can query logs |
-| **Managed Identity** | No secrets stored—Azure handles authentication |
-| **API key protection** | MCP endpoint requires authentication |
-| **Audit trail** | All MCP queries logged in Container Apps |
+1. **Query blocking enforced** - `publicNetworkAccessForQuery: Disabled` actually blocks external queries
+2. **MCP as trusted proxy** - Only the VNet MCP server can query logs
+3. **Managed Identity** - No secrets stored, Azure handles authentication
+4. **API key protection** - MCP endpoint requires authentication
+5. **Audit trail** - All MCP queries logged in Container Apps
 
 ## Key Pattern: MCP as Query Proxy
 
 This sample demonstrates a reusable pattern for any Private Link-protected resource:
 
-1. ✅ Deploy an MCP server inside the VNet
-2. ✅ Grant it access via Managed Identity
-3. ✅ Expose it via Streamable HTTP
-4. ✅ Configure SRE Agent to use it as a tool
+1. Deploy an MCP server inside the VNet
+2. Grant it access via Managed Identity
+3. Expose it via Streamable HTTP
+4. Configure SRE Agent to use it as a tool
 
-Works for: **Log Analytics**, **Application Insights**, **Azure SQL**, **Cosmos DB**, and more.
+Works for: Log Analytics, Application Insights, Azure SQL, Cosmos DB, and more.
 
 ## Next Steps
 
-- [ ] Build MCP servers for other Private Link services
-- [ ] Add custom tools for domain-specific queries
-- [ ] Configure alerts for proactive incident detection
-- [ ] Integrate with Azure Monitor Workbooks for dashboards
-
-## Related Resources
-
-- [Azure SRE Agent Documentation](https://learn.microsoft.com/azure/sre-agent)
-- [Azure Developer CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/)
-- [Azure Monitor Private Link](https://docs.microsoft.com/azure/azure-monitor/logs/private-link-security)
-- [Container Apps VNet Integration](https://docs.microsoft.com/azure/container-apps/vnet-custom)
-- [MCP Streamable HTTP Transport](https://modelcontextprotocol.io/specification/2024-11-05/basic/transports)
-- [Blog Post: Debugging Private Networks](./blog-post.md)
+- Build MCP servers for other Private Link services
+- Add custom tools for domain-specific queries
+- Configure alerts for proactive incident detection
+- Integrate with Azure Monitor Workbooks for dashboards
